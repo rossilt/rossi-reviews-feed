@@ -6,8 +6,10 @@ https://api.growave.io/v2/docs/swagger.json:
 - Auth: POST /oauth/getAccessToken {clientId, clientSecret,
   grantType: "client_credentials", scope: "read_review"} ->
   {accessToken, tokenType: "Bearer", expiresAt (~1h)}.
-- List: GET /reviews/getReviews with Bearer token; offset pagination
-  ({totalCount, currentOffset, perPage, items}).
+- List: GET /reviews/getReviews with Bearer token; cursor pagination
+  (Growave deprecated `offset` in Dec 2026): sinceId=0, then the response's
+  `nextSinceId` until it is null ({totalCount, perPage, nextSinceId, items});
+  ascending review-id order, perPage max 50, not combinable with sortingOption.
 - ReviewDataDTO: id, title (nullable), body, rate (1-5), images, votes,
   isPublished, isPinned, isVerifiedBuyer, createdAt (ISO), customer{email,...},
   product{id: Shopify product id, handle} (nullable!), customerDisplayName.
@@ -64,9 +66,10 @@ class GrowaveSource:
         api_secret: str,
         base_url: str = "https://api.growave.io/v2",
         *,
-        page_size: int = 100,
+        page_size: int = 50,  # Growave's maximum for sinceId paging
         timeout: float = 30.0,
         max_retries: int = 5,
+        max_pages: int = 2000,  # 100,000 reviews; a stuck cursor must not loop forever
     ) -> None:
         if not api_key or not api_secret:
             raise ValueError("GROWAVE_API_KEY and GROWAVE_API_SECRET are required for the v1 build")
@@ -74,6 +77,7 @@ class GrowaveSource:
         self._api_secret = api_secret
         self.page_size = page_size
         self.max_retries = max_retries
+        self.max_pages = max_pages
         self._token: str | None = None
         self._client = httpx.Client(base_url=base_url.rstrip("/"), timeout=timeout)
 
@@ -122,37 +126,49 @@ class GrowaveSource:
         raise RuntimeError(f"growave: still failing after {self.max_retries} retries: {path}")
 
     def fetch_reviews(self) -> list[Review]:
-        """All published product reviews, mapped to internal Reviews."""
+        """All published product reviews, mapped to internal Reviews.
+
+        Cursor pagination with sinceId (Growave deprecated `offset` in Dec 2026).
+        Pages arrive in ascending review-id order; that is fine, the transform
+        picks the featured quote by rating + date itself. Raises when the cursor
+        stalls or the fetched count differs from totalCount, so a partial review
+        set never turns into a quietly thinner feed."""
         out: list[Review] = []
-        offset = 0
         skipped = 0
+        fetched = 0
         total: int | None = None
-        while True:
+        since_id = 0
+        for _ in range(self.max_pages):
             payload = self._get(
                 "/reviews/getReviews",
                 params={
                     "onlyPublishedReviews": "true",
                     "onlyProductReviews": "true",
                     "withCustomerDisplayName": "true",
-                    "sortingOption": "mostRecent",
                     "perPage": self.page_size,
-                    "offset": offset,
+                    "sinceId": since_id,
                 },
             )
-            items = payload.get("items", [])
+            items = payload.get("items") or []
             total = payload.get("totalCount", total)
-            if not items:
-                break
+            fetched += len(items)
             for raw in items:
                 review = map_raw_review(raw)
                 if review is None:
                     skipped += 1
                 else:
                     out.append(review)
-            offset += len(items)
-            if total is not None and offset >= total:
+            next_id = payload.get("nextSinceId")
+            if next_id is None or not items:
                 break
+            if next_id <= since_id:
+                raise RuntimeError(f"growave: cursor did not move forward (sinceId {since_id} -> {next_id})")
+            since_id = next_id
             time.sleep(0.15)  # be polite; rate limits are undocumented
+        else:
+            raise RuntimeError(f"growave: still paging after {self.max_pages} pages (sinceId {since_id})")
+        if total is not None and fetched != total:
+            raise RuntimeError(f"growave: fetched {fetched} reviews but totalCount={total}")
         log.info(
             "growave: fetched %d reviews (%d skipped without product) of totalCount=%s",
             len(out), skipped, total,

@@ -16,7 +16,11 @@ Join key everywhere: the **Shopify product ID**. Full brief: [CLAUDE.md](CLAUDE.
 v1 merge policy: **count/avg/stars stay metafield-authoritative** (live-proven to
 match the site); Growave contributes only the featured quote. The §5.1 aggregate
 cross-check runs every build (logged, non-fatal). If the Growave fetch fails,
-`--source auto` degrades to the v0 stars-only feed instead of failing the run.
+`--source auto` still publishes the v0 stars-only feed, and in GitHub Actions the
+run then ends red (step "Fail if the Growave quotes were dropped") so the lost
+quotes are noticed. Growave paging is cursor-based (`sinceId`, since Dec 2026;
+`offset` is deprecated); a stalled cursor or a fetched count ≠ `totalCount` is
+treated as a failed fetch.
 Growave payloads carry customer emails — the mapper keeps only
 `customerDisplayName`, and the test suite asserts no PII can reach the feed.
 Growave exposes **no review language field** (CLAUDE.md §3 confirmed), so

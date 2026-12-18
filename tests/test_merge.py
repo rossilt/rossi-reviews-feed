@@ -66,3 +66,31 @@ def test_merge_result_is_all_product_summaries():
     base = {"100": summary_from_counts("100", 4.8, 10)}
     merged = merge_quotes(base, {})
     assert all(isinstance(v, ProductSummary) for v in merged.values())
+
+
+# --- a lost Growave fetch must turn the GitHub run red (quotes dropped) -------
+def test_growave_failure_flags_the_run(monkeypatch, tmp_path):
+    from rossi_reviews import build
+
+    def boom():
+        raise RuntimeError("growave down")
+
+    monkeypatch.setattr(build, "summaries_from_shopify", lambda: {"1": "stars"})
+    monkeypatch.setattr(build, "summaries_from_growave", boom)
+    env_file = tmp_path / "github_env"
+    monkeypatch.setenv("GITHUB_ENV", str(env_file))
+
+    assert build.summaries_full(require_growave=False) == {"1": "stars"}   # stars-only kept
+    assert "GROWAVE_DEGRADED=1" in env_file.read_text(encoding="utf-8")
+
+
+def test_growave_failure_outside_github_does_not_crash(monkeypatch):
+    from rossi_reviews import build
+
+    def boom():
+        raise RuntimeError("growave down")
+
+    monkeypatch.setattr(build, "summaries_from_shopify", lambda: {})
+    monkeypatch.setattr(build, "summaries_from_growave", boom)
+    monkeypatch.delenv("GITHUB_ENV", raising=False)
+    assert build.summaries_full(require_growave=False) == {}

@@ -60,3 +60,11 @@ jobs:
           git diff --cached --quiet && echo "feed unchanged" && exit 0
           git commit -m "chore: daily reviews feed rebuild"
           git push
+
+      # The build keeps the stars-only feed when Growave fails (README "auto"),
+      # but the run must not look green then: the e-mails just lost their quotes.
+      - name: Fail if the Growave quotes were dropped
+        if: env.GROWAVE_DEGRADED == '1'
+        run: |
+          echo "::error::Growave fetch failed - the feed was published WITHOUT review quotes. See the 'Build feed' log."
+          exit 1

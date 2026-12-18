@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -92,6 +93,16 @@ def merge_quotes(
     return merged
 
 
+def _flag_degraded() -> None:
+    """Tell the GitHub workflow that this run lost the quotes: it still publishes
+    the stars-only feed, then its last step turns the run red so the loss is seen
+    (the collapse guard only counts products and reviews, never quotes)."""
+    env_file = os.environ.get("GITHUB_ENV")
+    if env_file:
+        with open(env_file, "a", encoding="utf-8") as fh:
+            fh.write("GROWAVE_DEGRADED=1\n")
+
+
 def summaries_full(*, require_growave: bool) -> dict[str, ProductSummary]:
     """v1 = v0 metafield summaries + Growave quotes. If Growave fails and it is
     not required, degrade to the v0 stars-only feed instead of failing the build
@@ -103,6 +114,7 @@ def summaries_full(*, require_growave: bool) -> dict[str, ProductSummary]:
         if require_growave:
             raise
         log.exception("growave fetch failed — publishing stars-only (v0) feed this run")
+        _flag_degraded()
         return base
     return merge_quotes(base, quotes)
 

@@ -57,19 +57,20 @@ def _token_response():
     })
 
 
-def _page(items, total):
+def _page(items, total, next_since_id):
     return httpx.Response(200, json={
-        "totalCount": total, "currentOffset": 0, "perPage": len(items), "items": items,
+        "totalCount": total, "currentOffset": 0, "perPage": len(items),
+        "nextSinceId": next_since_id, "items": items,
     })
 
 
 @respx.mock
-def test_fetch_reviews_paginates_and_refreshes_token():
+def test_fetch_reviews_follows_since_id_and_refreshes_token():
     auth_route = respx.post(f"{BASE}/oauth/getAccessToken").mock(return_value=_token_response())
     reviews_route = respx.get(f"{BASE}/reviews/getReviews").mock(side_effect=[
-        _page([raw(), raw(id=2, product={"id": 111, "handle": "x"})], 3),
+        _page([raw(), raw(id=2, product={"id": 111, "handle": "x"})], 3, 2),
         httpx.Response(401),                       # token expired mid-run
-        _page([raw(id=3, product=None)], 3),       # last item is a shop review -> skipped
+        _page([raw(id=3, product=None)], 3, None), # last page; a shop review -> skipped
     ])
 
     with GrowaveSource("key", "secret", page_size=2) as src:
@@ -78,6 +79,37 @@ def test_fetch_reviews_paginates_and_refreshes_token():
     assert auth_route.call_count == 2              # initial + re-auth after 401
     assert reviews_route.call_count == 3
     assert [r.product_id for r in out] == ["7186958844109", "111"]
+    sent = [dict(c.request.url.params) for c in reviews_route.calls]
+    assert [q["sinceId"] for q in sent] == ["0", "2", "2"]   # retry repeats the same cursor
+    for q in sent:
+        assert "offset" not in q and "sortingOption" not in q   # deprecated / not combinable
+        assert q["perPage"] == "2"
+
+
+@respx.mock
+def test_fetch_reviews_refuses_a_partial_set():
+    respx.post(f"{BASE}/oauth/getAccessToken").mock(return_value=_token_response())
+    respx.get(f"{BASE}/reviews/getReviews").mock(side_effect=[
+        _page([raw()], 5, None),                   # e.g. sinceId ignored: one page, then "done"
+    ])
+    with GrowaveSource("key", "secret") as src, pytest.raises(RuntimeError, match="totalCount=5"):
+        src.fetch_reviews()
+
+
+@respx.mock
+def test_fetch_reviews_refuses_a_stuck_cursor():
+    respx.post(f"{BASE}/oauth/getAccessToken").mock(return_value=_token_response())
+    respx.get(f"{BASE}/reviews/getReviews").mock(side_effect=[
+        _page([raw(id=7)], 9, 7),
+        _page([raw(id=7)], 9, 7),                  # same cursor again -> would loop forever
+    ])
+    with GrowaveSource("key", "secret") as src, pytest.raises(RuntimeError, match="did not move forward"):
+        src.fetch_reviews()
+
+
+def test_default_page_size_is_growave_max():
+    with GrowaveSource("key", "secret") as src:
+        assert src.page_size == 50
 
 
 def test_source_requires_credentials():
