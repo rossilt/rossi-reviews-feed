@@ -63,7 +63,10 @@ def truncate_text(text: str, max_len: int) -> str:
 # Growave exposes no language field, and "untagged = store-default LT" broke the
 # moment localized review-request flows started producing LV/EE reviews: a live
 # Latvian quote surfaced as featured_text and reached LT emails + the assistant.
-# Dependency-free two-signal heuristic, tuned on the real corpus:
+# Dependency-free heuristic, tuned on the real corpus:
+#   * Cyrillic script: none of the scored languages uses it, so Russian reviews
+#     scored 0 everywhere, came back "undetermined" and stood in LT e-mails as
+#     store-default text. Mostly Cyrillic letters = 'ru', no word list needed;
 #   * letters unique to one of the three alphabets (weight 2 per occurrence) —
 #     NB ū is LT *and* LV, š/ž/č are shared too; only the sets below are unique;
 #   * distinctive common words (weight 1 each), lists pruned of every LT/LV/ET/EN
@@ -87,29 +90,36 @@ _STOPWORDS = {
     ),
     "lv": frozenset(
         "un ļoti loti labi laba āda ādai ādu ada adai patīk patik iesaku lieliski "
-        "seja sejas mati matiem krēms serums pērku perku var pēc pec šampūns".split()
+        "seja sejas mati matiem krēms serums pērku perku var pēc pec šampūns "
+        "produkts lietoju krems".split()
     ),
     "et": frozenset(
         "on väga vaga hea nahk nahale naha juuksed juustele lõhn meeldib kasutan "
-        "peale ning aga toode kreem seerum mulle".split()
+        "peale ning aga toode kreem seerum mulle olen rahul".split()
     ),
     "en": frozenset(
         "the and is very this skin hair love great good product smell after with "
-        "use using recommend for it my".split()
+        "use using recommend for it my best ever not really excellent was that "
+        "wonderful".split()
     ),
 }
 
 _WORD_RE = re.compile(r"[^\W\d_]+")
+_CYRILLIC_RE = re.compile(r"[\u0400-\u04FF]")
 
 
 def detect_language(text: str) -> str | None:
-    """'lt' | 'lv' | 'et' | 'en' from review body text; None = undetermined.
+    """'lt' | 'lv' | 'et' | 'en' | 'ru' from review body text; None = undetermined.
 
-    A language wins with score >= 2 and a strict lead over the runner-up —
-    otherwise None, and the caller applies the store-default rule."""
+    'ru' stands for any text mostly in Cyrillic letters. Otherwise a language
+    wins with score >= 2 and a strict lead over the runner-up — else None, and
+    the caller applies the store-default rule."""
     if not text:
         return None
     words = [w.lower() for w in _WORD_RE.findall(text)]
+    letters = "".join(words)
+    if 2 * len(_CYRILLIC_RE.findall(letters)) > len(letters):
+        return "ru"
     scores: dict[str, int] = {}
     for lang in ("lt", "lv", "et", "en"):
         chars = _UNIQUE_CHARS.get(lang, "")
@@ -126,7 +136,7 @@ def detect_language(text: str) -> str | None:
 def _featured_bucket(review: Review, default: str) -> str | None:
     """Which featured pool a review may quote into. An explicit platform tag
     wins; else detect from the body; undetectable keeps the assumed-store-
-    default rule; confidently other-language (e.g. EN) joins no pool at all —
+    default rule; confidently other-language (EN, RU) joins no pool at all —
     wrong-language quotes are worse than no quote."""
     tag = (review.language or "").strip().lower()[:2] or None
     lang = tag or detect_language(review.body)
