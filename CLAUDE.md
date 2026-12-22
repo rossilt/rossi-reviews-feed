@@ -160,7 +160,8 @@ word boundary + `…` · 8) emit · 9) schedule daily.
     field, and untagged LV reviews were leaking into `featured_text`); featured
     quotes are bucketed per language: `featured_text` is guaranteed LT,
     `featured_text_lv`/`_et` (+author/rating) serve the other markets. Confident
-    non-LT/LV/ET (e.g. English) is excluded from every featured slot.
+    non-LT/LV/ET (English, or anything mostly in Cyrillic letters) is excluded
+    from every featured slot.
   - Template-side: the LV/EE blocks simply omit the quote markup; the schema is
     shared.
   - Manual-translation fill (2026-08): native LV/ET quotes accrue slowly, so the
